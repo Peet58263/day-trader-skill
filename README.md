@@ -1,6 +1,6 @@
 # The Day Trader skill
 
-11 Claude skills for day trading: scan thousands of charts, track breaking news, time every entry and exit, and replay every outcome before you risk a dollar.
+12 Claude skills for day trading: scan thousands of charts, track breaking news, time every entry and exit, check an AI forecast, and replay every outcome before you risk a dollar.
 
 Free, MIT, no signup, no API key. The tools are plain Python that read free
 public data: Yahoo Finance charts, Nasdaq Trader's symbol lists, SEC EDGAR
@@ -52,12 +52,15 @@ Project-local instead of global: copy the same folders into your repo's
 top of a chat and it runs as a mode. You lose the Python tools, but the method
 works.
 
-The tools need Python 3.8 or newer. Nothing to pip install. The SEC tools
+The tools need Python 3.8 or newer. Nothing to pip install, except for
+`/trader-kronos`: the Kronos model is PyTorch and runs on your own computer
+(clone github.com/shiyu-coder/Kronos and `pip install -r requirements.txt`;
+see trader-kronos/SKILL.md). The SEC tools
 (news filings, the analyst) ask you to identify yourself: put your name and
 email in `trader/config.json` (`"sec_user_agent": "Your Name you@example.com"`)
 or in the `SEC_USER_AGENT` environment variable.
 
-## The eleven
+## The twelve
 
 | command | job | what it does |
 | --- | --- | --- |
@@ -72,6 +75,7 @@ or in the `SEC_USER_AGENT` environment variable.
 | `/trader-alerts` | Price Alerts | Rings when a price, a stop or the opening bell hits. |
 | `/trader-analyst` | Earnings Analyst | Reads earnings reports and sums up what changed. |
 | `/trader-pelosi` | Pelosi Tracker | Reads Congress's stock-trade disclosures the minute they are filed. |
+| `/trader-kronos` | Kronos Forecast Filter | Asks the open-source Kronos candlestick model where the next bars are likely to go; trader-risk can block entries it disagrees with. |
 
 ## How to use it
 
@@ -79,7 +83,7 @@ Everything lands in a `trader/` folder in your project, and each skill reads
 what the last one wrote:
 
 ```
-scanner -> news -> entry -> exit -> timemachine -> budget -> risk -> broker   (one trade)
+scanner -> news -> entry -> exit -> timemachine -> kronos -> budget -> risk -> broker   (one trade)
 alerts: stop, target, flat by the close                                       (while it is open)
 news / analyst / pelosi                                                        (on a schedule)
 ```
@@ -141,6 +145,8 @@ python3 trader-alerts/alerts.py add --from-plan                        # stop, t
 python3 trader-alerts/alerts.py check                                  # rings what hit, once
 python3 trader-analyst/facts.py TSLA                                   # quarters, growth, EPS
 python3 trader-pelosi/ptr.py index --member pelosi                     # her PTRs this year
+python3 trader-kronos/kronos_filter.py forecast GLD --write          # Kronos: up, down or neutral
+python3 trader-kronos/kronos_filter.py backtest GLD --points 60       # were past calls right?
 ```
 
 ```bash
@@ -151,6 +157,15 @@ The tests run offline, on fixtures cut from real data: TSLA's 5-minute bars
 for the 60 days to October 19 2026, the 10:15 AM opening-range scan, Yahoo's
 TSLA headlines that morning, the House Clerk's 2026 index, real PTR text and
 real XBRL facts. They reproduce every number in the example above.
+
+## Gold through an ETF
+
+This copy adds `/trader-kronos` and a gold setup. Gold itself (XAU/USD) is
+not a stock, but GLD and IAU are ETFs that track it and trade like stocks,
+so the whole pack works on them. `trader-kronos/gold-etf.config.example.json`
+holds a $1,000 plan: 1 % risk per trade ($10), a 1 % daily stop, one trade a
+day, paper trading, and the Kronos gate on. Copy it to `trader/config.json`.
+Run the Kronos backtest on your market before you rely on the gate.
 
 ## Fine print
 
@@ -210,6 +225,7 @@ trader-broker/      SKILL.md, ticket.py, claude_desktop_config.example.json
 trader-alerts/      SKILL.md, alerts.py, alerts.example.json
 trader-analyst/     SKILL.md, facts.py, metrics.example.json
 trader-pelosi/      SKILL.md, ptr.py
+trader-kronos/      SKILL.md, kronos_filter.py, gold-etf.config.example.json
 tests/              unittest suite + offline fixtures
 ```
 

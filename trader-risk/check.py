@@ -53,6 +53,10 @@ What blocks an entry (on top):
                 3 hours earlier too)
   pdt           only with "pdt_guard": true: 3 day trades already in the last
                 5 business days (a 4th would trip the old pattern-day-trader rule)
+  kronos        only with "kronos_gate": true: no Kronos forecast for the ticker
+                in trader/state/kronos.json (trader-kronos), one older than
+                kronos_max_age_minutes (default 30), or one that disagrees: a
+                buy needs "up", a sell that opens a short needs "down"
 
 Exit code 0 when every order passes, 1 when any order is blocked.
 The verdicts go to trader/state/risk.json with a fingerprint of each order,
@@ -73,7 +77,7 @@ DEFAULTS = {
     "max_orders_per_day": 10, "min_reward_risk": 1.0, "require_stop": True,
     "no_entries_before": "09:45", "no_entries_after": "15:30", "flat_by": "15:55",
     "paper": True, "blocked": [], "allow_options": False, "allow_margin": False, "allow_short": False,
-    "pdt_guard": False,
+    "pdt_guard": False, "kronos_gate": False, "kronos_max_age_minutes": 30,
 }
 ALPACA_FIELDS = ("symbol", "side", "qty", "notional", "type", "time_in_force", "limit_price",
                  "stop_price", "trail_price", "trail_percent", "extended_hours", "client_order_id",
@@ -370,11 +374,31 @@ def day_trades(state, today):
 
 # ---------------------------------------------------------------- the check
 
-def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=None, price_times=None):
+def kronos_verdict(rec, side, now_utc, max_age_minutes):
+    """trader-kronos's forecast for one ticker -> (ok, reason). Same rule as kronos_filter.gate."""
+    if not isinstance(rec, dict):
+        return False, "no Kronos forecast"
+    t = parse_utc(rec.get("as_of"))
+    if t is None:
+        return False, "the Kronos forecast has no time"
+    age = (now_utc - t).total_seconds() / 60.0
+    if age > max_age_minutes:
+        return False, "the Kronos forecast is %d minutes old (limit %d)" % (int(age), max_age_minutes)
+    need = "up" if side == "buy" else "down"
+    share = _f(rec.get("up_share")) or 0.0
+    if rec.get("verdict") != need:
+        return False, "Kronos says %s (%.0f%% of paths up), a %s needs %s" % (rec.get("verdict"), 100 * share,
+                                                                             side, need)
+    return True, "Kronos agrees: %s, %.0f%% of paths up" % (need, 100 * share)
+
+
+def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=None, price_times=None,
+          kronos=None):
     """Pure function. Returns {"results": [...], "pass": n, "block": n, "warnings": [...]}.
 
     now          naive UTC (default: the real clock); its New York date is "today"
-    price_times  {SYM: naive UTC time of that price}; None = every price counts as fresh"""
+    price_times  {SYM: naive UTC time of that price}; None = every price counts as fresh
+    kronos       {SYM: forecast} from trader/state/kronos.json; used only with "kronos_gate": true"""
     c = dict(DEFAULTS)
     c.update(cfg or {})
     prices = {str(k).upper(): float(v) for k, v in (prices or {}).items() if _f(v)}
@@ -624,6 +648,14 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                 later.append("trades: %d entries placed today plus %d passed earlier in this batch, your limit "
                              "is %d a day" % (len(entries_today), batch_entries, cap_t))
             later.extend(win_reasons)
+            if c.get("kronos_gate"):
+                k_ok, k_why = kronos_verdict((kronos or {}).get(sym), side, now_utc,
+                                             float(c.get("kronos_max_age_minutes") or 30))
+                if k_ok:
+                    info.append(k_why)
+                else:
+                    later.append("kronos: %s; run trader-kronos (kronos_filter.py forecast %s --write) "
+                                 "or wait for a forecast that agrees" % (k_why, sym))
             if c.get("pdt_guard") and pdt_n >= 3:
                 later.append("pdt: %d day trades in the last 5 business days (%s); a 4th trips the "
                              "pattern-day-trader rule your broker applies (\"pdt_guard\": true)"
@@ -773,6 +805,7 @@ def main(argv=None):
                     help="your account; if missing, a fresh account funded with the budget")
     ap.add_argument("--prices", default="trader/prices.json")
     ap.add_argument("--state", default="trader/state/broker.json", help="what trader-broker placed today")
+    ap.add_argument("--kronos", default="trader/state/kronos.json", help="trader-kronos forecasts (kronos_gate)")
     ap.add_argument("--now", help="pretend it is this New York time, e.g. \"2026-10-19 10:15\"")
     ap.add_argument("--today", help="YYYY-MM-DD (default: today in New York)")
     ap.add_argument("--out", default="trader/state/risk.json", help="where the verdicts are recorded")
@@ -792,7 +825,9 @@ def main(argv=None):
         pdoc = read_json(a.prices, "prices", required=False) or {}
         prices, times = load_prices(pdoc)
         state = read_json(a.state, "broker state", required=False)
-        res = check(orders, cfg, portfolio, prices, state, a.today, now, times)
+        kdoc = read_json(a.kronos, "Kronos forecasts", required=False) if cfg.get("kronos_gate") else None
+        forecasts = {str(k).upper(): v for k, v in ((kdoc or {}).get("forecasts") or {}).items()}
+        res = check(orders, cfg, portfolio, prices, state, a.today, now, times, forecasts)
         if pdoc.get("as_of"):
             res["prices_as_of"] = pdoc["as_of"]
         if not a.no_write:
